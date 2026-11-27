@@ -1,7 +1,66 @@
 
+name: Build QC Android APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
         with:
           cmdline-tools-version: 15859902
           accept-android-sdk-licenses: true
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+
+      - name: Check ZIP
+        run: |
+          test -f QC_Test_Android_Build_Project.zip
+
+      - name: Extract Project
+        run: |
+          mkdir -p project
+          unzip -o QC_Test_Android_Build_Project.zip -d project
+
+      - name: Find Gradle
+        id: gradle
+        run: |
+          WRAPPER=$(find project -type f -name gradlew -print -quit)
+          if [ -z "$WRAPPER" ]; then
+            echo "Gradle wrapper not found"
+            exit 1
+          fi
+          echo "wrapper=$WRAPPER" >> "$GITHUB_OUTPUT"
+
+      - name: Build APK
+        run: |
+          WRAPPER="${{ steps.gradle.outputs.wrapper }}"
+          DIR=$(dirname "$WRAPPER")
+          cd "$DIR"
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: QC-Test-App-APK
+          path: project/**/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
