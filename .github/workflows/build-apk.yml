@@ -1,66 +1,119 @@
-
 name: Build QC Android APK
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - main
-  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   build:
+    name: Build Android APK
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
-      - name: Checkout
+      - name: Checkout source code
         uses: actions/checkout@v4
 
-      - name: Setup Java
+      - name: Set up Java
         uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
 
-      - name: Setup Android SDK
+      - name: Set up Android SDK
         uses: android-actions/setup-android@v4
         with:
-          cmdline-tools-version: 15859902
+          cmdline-tools-version: latest
           accept-android-sdk-licenses: true
-          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+          packages: |
+            platform-tools
+            platforms;android-35
+            build-tools;35.0.0
 
-      - name: Check ZIP
+      - name: Verify Java and Android SDK
         run: |
-          test -f QC_Test_Android_Build_Project.zip
+          java -version
+          javac -version
+          sdkmanager --version
+          adb version
 
-      - name: Extract Project
+      - name: Check and extract project ZIP
+        shell: bash
         run: |
-          mkdir -p project
-          unzip -o QC_Test_Android_Build_Project.zip -d project
+          set -euo pipefail
 
-      - name: Find Gradle
-        id: gradle
-        run: |
-          WRAPPER=$(find project -type f -name gradlew -print -quit)
-          if [ -z "$WRAPPER" ]; then
-            echo "Gradle wrapper not found"
+          ZIP_FILE="QC_Test_Android_Build_Project.zip"
+
+          if [ ! -f "$ZIP_FILE" ]; then
+            echo "::error::ZIP file not found: $ZIP_FILE"
+            echo "Repository root files:"
+            ls -la
             exit 1
           fi
-          echo "wrapper=$WRAPPER" >> "$GITHUB_OUTPUT"
 
-      - name: Build APK
+          mkdir -p android-project
+          unzip -q -o "$ZIP_FILE" -d android-project
+
+          echo "Extracted project files:"
+          find android-project -maxdepth 4 -type f | head -200
+
+      - name: Find Android project and Gradle wrapper
+        id: project
+        shell: bash
         run: |
-          WRAPPER="${{ steps.gradle.outputs.wrapper }}"
-          DIR=$(dirname "$WRAPPER")
-          cd "$DIR"
-          chmod +x gradlew
-          ./gradlew --no-daemon assembleDebug
+          set -euo pipefail
+
+          GRADLEW="$(find android-project -type f -name gradlew -print -quit)"
+
+          if [ -z "$GRADLEW" ]; then
+            echo "::error::gradlew was not found. The ZIP must contain a complete Android project with its Gradle wrapper."
+            exit 1
+          fi
+
+          PROJECT_DIR="$(dirname "$GRADLEW")"
+          chmod +x "$GRADLEW"
+
+          if [ ! -f "$PROJECT_DIR/settings.gradle" ] && [ ! -f "$PROJECT_DIR/settings.gradle.kts" ]; then
+            echo "::error::settings.gradle or settings.gradle.kts was not found beside gradlew."
+            exit 1
+          fi
+
+          echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+          echo "Android project directory: $PROJECT_DIR"
+
+      - name: Build Debug APK
+        working-directory: ${{ steps.project.outputs.dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon --stacktrace assembleDebug
+
+      - name: Locate APK
+        id: apk
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          APK="$(find "${{ steps.project.outputs.dir }}" -type f -path '*/build/outputs/apk/*/*.apk' -print -quit)"
+
+          if [ -z "$APK" ]; then
+            echo "::error::No APK was generated. Check the Gradle build output above."
+            exit 1
+          fi
+
+          echo "path=$APK" >> "$GITHUB_OUTPUT"
+          echo "APK found: $APK"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: QC-Test-App-APK
-          path: project/**/build/outputs/apk/debug/*.apk
+          path: ${{ steps.apk.outputs.path }}
           if-no-files-found: error
+          retention-days: 7
